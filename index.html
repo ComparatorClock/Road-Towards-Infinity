@@ -4,18 +4,562 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Road Towards Infinity</title>
+  <style>
+    :root {
+      --bg: #d9d9d9; --fg: black; --frame: #f0f0f0; --font: Arial, Helvetica, sans-serif;
+      --bg-image: none; --shader-image: none;
+      --top-h: 20vh;                                       /* Number display: 20% of the window, like the original */
+      --spacer-w: min(calc(var(--top-h) * 1.5), 30vw);     /* Centre image, capped so narrow screens keep room for text */
+    }
+    @supports (height: 1dvh) { :root { --top-h: 20dvh; } }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    body { background: var(--bg); color: var(--fg); font: 10pt var(--font); }
+    #app { display: flex; flex-direction: column; height: 100%; }
+    [hidden] { display: none !important; }
+
+    button, select, input { font: inherit; font-family: var(--font); color: var(--fg); background: var(--frame); }
+    button { border: 2px outset var(--frame); padding: 3px 10px; cursor: pointer; white-space: pre-line; }
+    button:active:not(:disabled), button.pressed:not(:disabled), button.selected { background: var(--fg); color: var(--frame); border-style: inset; }
+    button:disabled { color: color-mix(in srgb, var(--fg) 40%, var(--frame)); cursor: default; }
+    button:focus-visible { outline: 2px dotted var(--fg); outline-offset: -5px; }
+    input[type=text], input[type=url], select { border: 2px inset var(--frame); padding: 3px 5px; min-width: 0; }
+
+    #screens { flex: 1; min-height: 0; position: relative; }
+    .screen { position: absolute; inset: 0; display: none; flex-direction: column; }
+    .screen.active { display: flex; }
+    /* The tiled background stays put while the content scrolls over it */
+    .canvas { position: relative; flex: 1; min-height: 0; isolation: isolate; background-color: var(--bg); }
+    .canvas::before, .canvas::after { content: ""; position: absolute; inset: 0; pointer-events: none; background-repeat: repeat; background-position: 0 0; }
+    .canvas::before { background-image: var(--bg-image); z-index: 0; }
+    /* Shader: darkens the background by up to 35%, the same maths as the original's image processing */
+    .canvas::after { background-image: var(--shader-image); filter: grayscale(1) brightness(1.7); opacity: 0.35; mix-blend-mode: multiply; z-index: 1; }
+    body.shader-off .canvas::after { display: none; }
+    .scroll { position: absolute; inset: 0; overflow: auto; z-index: 2; scrollbar-color: var(--frame) var(--bg); }
+
+    /* Game screen */
+    #stats { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); height: calc(var(--top-h) + 4px); background: var(--frame); }
+    .fit { display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; padding: 0 7px; font-weight: bold;
+           line-height: 1.15; overflow-wrap: anywhere; background: var(--frame); color: var(--fg); }
+    .spacer { width: var(--spacer-w); display: flex; justify-content: center; }
+    .spacer-frame { display: flex; align-items: center; height: 100%; border: 2px outset var(--frame); }
+    #spacer-img { display: block; max-width: calc(var(--spacer-w) - 4px); max-height: var(--top-h); }
+    .measurer { position: absolute; left: -10000px; top: 0; visibility: hidden; font-weight: bold; line-height: 1.15; overflow-wrap: anywhere; white-space: normal; text-align: center; }
+    #game-toolbar { padding: 20px 20px 0; }
+    #game-toolbar.locked { visibility: hidden; }
+    #game-toolbar button { font-size: 12pt; font-weight: bold; margin-right: 10px; }
+    #buttons-frame { display: inline-flex; flex-wrap: wrap; align-items: flex-start; row-gap: 10px; max-width: calc(100% - 40px);
+                     margin: 10px 20px 20px; padding: 10px 0 10px 10px; background: var(--frame); }
+    #buttons-frame:empty { display: none; }
+    #buttons-frame > * { margin-right: 10px; }
+    #buttons-frame > .flush { margin-right: 0; }
+    .digit { font-size: 30pt; font-weight: bold; min-width: 1.4em; padding: 0 12px; }
+    .exp-label { font-size: 30pt; font-weight: bold; color: var(--fg); background: var(--frame); white-space: nowrap; line-height: 1.3; }
+    #recurse-btn { font-size: 20pt; font-weight: bold; border-width: 5px; }
+
+    /* Settings screen */
+    #settings-layout { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; }
+    #left-col { justify-self: start; display: flex; flex-direction: column; gap: 10px; }
+    .panel { display: flex; flex-direction: column; background: var(--frame); }
+    .panel > button, .panel > .panel-label { width: 100%; }
+    .panel-label { text-align: center; padding: 3px 6px; }
+    #saves-panel { justify-self: center; min-width: 260px; }
+    #bgs-panel { justify-self: end; }
+    #bgs-grid { display: grid; grid-template-columns: auto auto; }
+    #bgs-grid button { margin: 2px; }
+    .save-row { display: flex; margin: 5px 0; }
+    .save-row > * { flex: 1 1 0; }
+    .save-row .save-preview { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; text-align: center; white-space: pre; padding: 2px 8px; }
+    .save-row button { font-size: 14pt; }
+    #cookie-warning { padding: 6px; max-width: 260px; text-align: center; font-weight: bold; }
+    #music-panel { width: 280px; padding-bottom: 4px; }
+    #music-panel > * { margin: 2px 4px; }
+    .music-row { display: flex; gap: 4px; }
+    .music-row > * { flex: 1 1 0; }
+    #music-url { flex: 1 1 auto; }
+    #music-load { flex: 0 0 auto; }
+    #music-volume, #auto-interval { accent-color: var(--fg); }
+    #auto-interval { margin: 2px 6px 6px; }
+    #music-status { text-align: center; font-style: italic; overflow-wrap: anywhere; min-height: 1.3em; }
+    @media (max-width: 720px) {
+      #settings-layout { grid-template-columns: minmax(0, 1fr); row-gap: 12px; }
+      #left-col, #saves-panel, #bgs-panel, #music-panel { justify-self: stretch; min-width: 0; width: auto; }
+    }
+
+    /* Achievements & Medals */
+    .stat-label { font-size: 12pt; font-weight: bold; text-align: center; padding: 4px; background: var(--frame); border: 2px outset var(--frame); }
+    #ach-grid { display: flex; flex-wrap: wrap; gap: 10px; padding: 15px; }
+    #medal-stats { display: flex; }
+    #medal-stats > * { flex: 1 1 0; }
+    #medal-grid { display: inline-grid; grid-template-columns: repeat(13, auto); align-items: center; gap: 10px; padding: 15px; background: var(--frame); }
+    .row-label { font-size: 24pt; color: var(--fg); justify-self: start; white-space: nowrap; }
+    .collectible { width: 60px; height: 60px; flex: none; border: 5px outset var(--frame); background: var(--frame); color: var(--fg);
+                   font: 24pt Tahoma, Verdana, sans-serif; line-height: 50px; text-align: center; user-select: none; -webkit-user-select: none; }
+    .collectible.clickable { cursor: pointer; }
+    #tooltip { position: fixed; z-index: 200; max-width: min(480px, 92vw); padding: 1px 3px; white-space: pre-wrap; font: 8pt Tahoma, Verdana, sans-serif;
+               background: var(--frame); color: var(--fg); border: 1px solid var(--fg); pointer-events: none; }
+
+    /* Bottom menu */
+    #menus { flex: none; display: flex; background: var(--frame); }
+    #menus > button { flex: 1 1 0; padding: 6px 4px; }
+    #quit-btn { color: red; }
+
+    /* Pop-ups */
+    .modal-overlay { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); }
+    .modal { display: flex; flex-direction: column; max-width: 50vw; min-width: 260px; max-height: 88vh; background: var(--frame); color: var(--fg);
+             border: 2px outset var(--frame); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+    .modal-title { padding: 6px 10px; font-weight: bold; background: var(--fg); color: var(--frame); }
+    .modal-title:empty { display: none; }
+    .modal-body { padding: 20px; overflow: auto; white-space: pre-wrap; text-align: left; }
+    .cookie-body { white-space: normal; }
+    .modal-ok { align-self: center; min-width: 10ch; margin: 0 0 10px; }
+    @media (max-width: 720px) { .modal { max-width: 92vw; } }
+  </style>
 </head>
 <body>
   <div id="loading" style="font: 16px Arial, sans-serif; padding: 20px;">Loading Road Towards Infinity...</div>
+  <div id="app" hidden>
+    <main id="screens">
+      <section class="screen" id="screen-game">
+        <div id="stats">
+          <div class="fit" id="num-name"></div>
+          <div class="spacer"><span class="spacer-frame"><img id="spacer-img" alt=""></span></div>
+          <div class="fit" id="num-number"></div>
+        </div>
+        <div class="canvas"><div class="scroll">
+          <div id="game-toolbar" class="locked"><button type="button" id="auto-btn" title="Presses the second-largest digit button at the interval set in Settings">Auto-Click: On</button><button type="button" id="auto-recurse-btn" title="Presses Recurse! whenever it's available, half an interval after Auto-Click" hidden>Auto-Recurse: Off</button></div>
+          <div id="buttons-frame"></div>
+        </div></div>
+      </section>
+      <section class="screen" id="screen-settings">
+        <div class="canvas"><div class="scroll"><div id="settings-layout">
+          <div id="left-col">
+            <div class="panel" id="shader-panel">
+              <div class="panel-label">Background Shader</div>
+              <button type="button" id="shader-btn">Shader: On</button>
+            </div>
+            <div class="panel">
+              <label class="panel-label" for="auto-interval">Automation Interval: <span id="interval-text"></span> ms</label>
+              <input type="range" id="auto-interval">
+            </div>
+            <div class="panel" id="music-panel">
+              <div class="panel-label">Music Player</div>
+              <div class="music-row">
+                <input type="url" id="music-url" placeholder="Paste a link to audio or a page with audio" spellcheck="false">
+                <button type="button" id="music-load">Play Link</button>
+              </div>
+              <select id="music-tracks" hidden></select>
+              <div class="music-row">
+                <button type="button" id="music-toggle" disabled>Pause</button>
+                <button type="button" id="music-stop" disabled>Stop</button>
+                <button type="button" id="music-loop">Loop: Off</button>
+              </div>
+              <label class="music-row" style="align-items:center">Volume <input type="range" id="music-volume" min="0" max="100"></label>
+              <div id="music-status"></div>
+            </div>
+          </div>
+          <div class="panel" id="saves-panel">
+            <div class="panel-label">Manage save states here!</div>
+            <button type="button" id="create-save-btn">Create New Save File</button>
+            <div id="cookie-warning" hidden>Your browser is blocking this site's cookie, so saves will be lost when you leave the page.</div>
+            <div id="save-rows"></div>
+          </div>
+          <div class="panel" id="bgs-panel">
+            <div class="panel-label">Unlocked Backgrounds</div>
+            <button type="button" id="default-bg-btn">Default</button>
+            <div id="bgs-grid"></div>
+          </div>
+        </div></div></div>
+      </section>
+      <section class="screen" id="screen-ach">
+        <div class="canvas"><div class="scroll">
+          <div class="stat-label" id="ach-stats"></div>
+          <div id="ach-grid"></div>
+        </div></div>
+      </section>
+      <section class="screen" id="screen-medals">
+        <div class="canvas"><div class="scroll">
+          <div id="medal-stats"><div class="stat-label" id="bronze-stat"></div><div class="stat-label" id="silver-stat"></div><div class="stat-label" id="points-stat"></div></div>
+          <div id="medal-grid"></div>
+        </div></div>
+      </section>
+    </main>
+    <nav id="menus">
+      <button type="button" data-screen="settings">Settings</button>
+      <button type="button" data-screen="game" class="needs-save" disabled>Game</button>
+      <button type="button" id="quit-btn">Quit Game</button>
+      <button type="button" data-screen="ach" class="needs-save" disabled>Achievements</button>
+      <button type="button" data-screen="medals" class="needs-save" disabled id="medals-btn">Medals</button>
+    </nav>
+    <div id="tooltip" hidden></div>
+    <div id="cookie-notice" class="modal-overlay" hidden>
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-title" id="cookie-notice-title"><!-- Cookie notice title goes here (HTML allowed) --></div>
+        <div class="modal-body cookie-body" id="cookie-notice-text"><!-- Cookie notice text goes here (HTML allowed) --></div>
+        <button class="modal-ok" type="button" id="cookie-notice-ok">OK</button>
+      </div>
+    </div>
+    <div id="msg-box" class="modal-overlay" hidden>
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-title" id="msg-box-title"></div>
+        <div class="modal-body" id="msg-box-text"></div>
+        <button class="modal-ok" type="button" id="msg-box-ok">OK</button>
+      </div>
+    </div>
+  </div>
+
   <script type="module">
-    // Loads Python (Pyodide) in the browser, then runs game.py from the same folder.
     import { loadPyodide } from "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs";
+
+    // ===================== Settings - edit these =====================
+
+    const ASSET_BASE = "https://file.garden/ZADcT1kUN2HXG_qX/RoadTowardsInfinity/";
+    const COOKIE_NAME = "rti_saves";  // The site's single cookie, which holds the save file
+    const COOKIE_PATH = "/";
+    const COOKIE_MAX_AGE_DAYS = 400;  // Browsers cap cookie lifetimes at 400 days; every save refreshes it
+    const COOKIE_MAX_BYTES = 4000;    // Browsers allow about 4 KB per cookie
+    const MUSIC_DEFAULT_VOLUME = 50;  // Music player starting volume, 0-100
+    const FONT_FALLBACKS = { "Consolas": "'Courier New', monospace", "Courier New": "monospace", "Georgia": "'Times New Roman', serif", "Times New Roman": "serif", "Comic Sans MS": "'Comic Neue', cursive", "Impact": "Haettenschweiler, 'Arial Narrow Bold', sans-serif" };
+    const AUDIO_EXTENSIONS = [".mp3", ".ogg", ".oga", ".opus", ".wav", ".m4a", ".aac", ".flac", ".weba", ".webm", ".mp4"];
+    const TOKEN_RE = /10|\^+|[a-zA-Z0-9]+|[^\w\s]|./g;
+    const $ = (id) => document.getElementById(id);
+	
+    const el = (tag, cls = "", text = null, attrs = {}) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text !== null) node.textContent = text;
+      for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+      return node;
+    };
+	
+    const setCss = (name, value) => document.documentElement.style.setProperty(name, value);
+    const cssFont = (name) => `"${name}", ${FONT_FALLBACKS[name] || "Arial, Helvetica, sans-serif"}`;
+    const wrapPoints = (text) => text.split("\n").map((para) => para.split(/\s+/).filter(Boolean).map((word) => (word.match(TOKEN_RE) || []).join("​")).join(" ")).join("\n");
+    const isAudioLink = (url) => AUDIO_EXTENSIONS.some((ext) => url.split("?")[0].split("#")[0].toLowerCase().endsWith(ext));
+
+    let pyodide = null;
+    const pyFunctions = {};
+    const game = (name, ...args) => {  // Calls one of game.py's functions (section 3 of game.py lists them)
+      if (!ui.ready) return;
+      pyFunctions[name] ??= pyodide.globals.get(name);
+      pyFunctions[name](...args);
+    };
+
+    // ===================== The interface game.py drives =====================
+	
+    const ui = {
+      ready: false, background: "default", font: "Arial", shaderOn: true, autoOn: true, recurseOn: false,
+      medalCells: {}, achCells: [], milestoneButtons: {}, rowButtons: {}, bgButtons: [], themeButtons: { default: $("default-bg-btn") },
+      digitButtons: new Map(), exponentLabels: [], exponentTexts: null, recurseButton: el("button", "", "Recurse!", { id: "recurse-btn", type: "button" }),
+      tipOwner: null, messages: [], fitCache: new Map(), measurer: el("div", "measurer"),
+      build(rows, achCount, themes, interval) {  // rows: [bronze indices, silver index or none, milestone text]; themes: [label, file]; interval: [min, max, step, start]
+        const slider = $("auto-interval"), grid = $("medal-grid");
+        [slider.min, slider.max, slider.step, slider.value] = interval;  // Range first, so the start value isn't clamped
+        $("interval-text").textContent = slider.value;
+        let prevSilver = null;
+        rows.forEach(([bronzes, silver, milestoneText], row) => {
+          const rowButton = el("button", "row-label", `Row ${row}:`, { type: "button", title: "Rewind to the start of this stage (medals and achievements are kept)" });
+          rowButton.addEventListener("click", () => game("checkpoint", row));
+          if (prevSilver != null) ui.rowButtons[prevSilver] = rowButton;  // Unlocked by the previous row's silver medal
+          prevSilver = silver;
+          grid.append(rowButton);
+          for (const index of silver == null ? bronzes : [...bronzes, silver]) grid.append(ui.medalCells[index] = ui.cell(() => game("click_medal", index)));
+          if (silver != null) {
+            const button = ui.milestoneButtons[silver] = el("button", "", "See Row Completion\nMilestone Text", { type: "button" });
+            button.addEventListener("click", () => ui.msg_box("MILESTONE ACHIEVED", milestoneText));
+            grid.append(button);
+          }
+        });
+        for (let i = 0; i < achCount; i++) $("ach-grid").append(ui.achCells[i] = ui.cell(null));
+        themes.forEach(([label, file], index) => {
+          const button = ui.themeButtons[file] = ui.bgButtons[index] = el("button", "", label, { type: "button" });
+          button.hidden = true;
+          button.style.gridRow = String(Math.floor(index / 2) + 1);
+          button.style.gridColumn = String(index % 2 + 1);
+          button.addEventListener("click", () => game("update_bg", file));
+          $("bgs-grid").append(button);
+        });
+      },
+      cell(onClick) {  // A medal or achievement square, with its hover tip
+        const cell = el("div", onClick ? "collectible clickable" : "collectible");
+        cell.hover = "";
+        if (onClick) cell.addEventListener("click", onClick);
+        cell.addEventListener("mouseenter", () => ui.showTip(cell));
+        cell.addEventListener("mouseleave", () => ui.hideTip(cell));
+        cell.addEventListener("pointerdown", (event) => {  // Touch screens have no hover, so a tap shows the tip for a few seconds
+          if (event.pointerType !== "touch") return;
+          ui.showTip(cell);
+          clearTimeout(cell.tipJob);
+          cell.tipJob = setTimeout(() => ui.hideTip(cell), 3500);
+        });
+        return cell;
+      },
+      draw_collectible(kind, index, icon, hover, enabled, collected) {
+        const cell = kind === "ach" ? ui.achCells[index] : ui.medalCells[index];
+        cell.textContent = icon;
+        cell.hover = hover;
+        if (ui.tipOwner === cell) $("tooltip").textContent = hover;
+        if (kind === "silver") {
+          ui.milestoneButtons[index].disabled = !enabled;
+          if (ui.rowButtons[index]) ui.rowButtons[index].disabled = !collected;
+        }
+        if (kind === "ach") ui.bgButtons[index].hidden = !collected;
+      },
+      showTip(cell) {
+        if (!cell.hover) return;
+        const tip = $("tooltip"), r = cell.getBoundingClientRect();
+        ui.tipOwner = cell;
+        tip.textContent = cell.hover;
+        tip.hidden = false;
+        let x = Math.min(r.left + 20, innerWidth - tip.offsetWidth - 4), y = r.bottom + 5;
+        if (y + tip.offsetHeight > innerHeight - 4) y = Math.max(4, r.top - tip.offsetHeight - 5);
+        tip.style.left = `${Math.max(4, x)}px`;
+        tip.style.top = `${y}px`;
+      },
+      hideTip(cell = null) {
+        if (cell && cell !== ui.tipOwner) return;
+        ui.tipOwner = null;
+        $("tooltip").hidden = true;
+      },
+      draw_game(name, number, exponents, digits, frozen, showRecurse, showAuto, showAutoRecurse) {  // digits: [place, text], biggest place first
+        if (exponents.join() !== ui.exponentTexts) {
+          ui.exponentTexts = exponents.join();
+          ui.exponentLabels = exponents.map((text) => el("span", "exp-label", text));
+        }
+        const places = digits.map(([place]) => place);
+        for (const place of [...ui.digitButtons.keys()]) if (!places.includes(place)) ui.digitButtons.delete(place);
+        for (const [place, text] of digits) {
+          if (!ui.digitButtons.has(place)) ui.digitButtons.set(place, el("button", "digit", null, { type: "button", "data-place": place }));
+          Object.assign(ui.digitButtons.get(place), { textContent: text, disabled: frozen });
+        }
+        const widgets = [...ui.exponentLabels, ...places.map((place) => ui.digitButtons.get(place)), ...(showRecurse ? [ui.recurseButton] : [])];
+        widgets.forEach((widget, i) => widget.classList.toggle("flush", i < ui.exponentLabels.length - 1));  // Exponent labels sit flush: 10^^10^^10^^
+        const frame = $("buttons-frame");
+        if (widgets.length !== frame.children.length || widgets.some((widget, i) => frame.children[i] !== widget)) frame.replaceChildren(...widgets);
+        ui.setLabel($("num-name"), name);
+        ui.setLabel($("num-number"), number);
+        $("game-toolbar").classList.toggle("locked", !showAuto);
+        $("auto-recurse-btn").hidden = !showAutoRecurse;
+      },
+      flash_digit(place) {  // Shows the auto-click pressing a button
+        const button = ui.digitButtons.get(place);
+        button.classList.add("pressed");
+        setTimeout(() => button.classList.remove("pressed"), 150);
+      },
+      setLabel(label, raw) {  // The font shrinks or grows so the text always fills its box
+        label.raw = raw;
+        const wrapW = label.clientWidth - 15, maxH = label.clientHeight - 4;
+        if (wrapW <= 0 || maxH <= 0) return;
+        const text = wrapPoints(raw), m = ui.measurer, key = [raw.replace(/\d/g, "0"), wrapW, maxH, ui.font].join("|");
+        if (!ui.fitCache.has(key)) {
+          m.style.width = `${wrapW}px`;
+          m.style.fontFamily = cssFont(ui.font);
+          m.textContent = text;
+          const fits = (size) => { m.style.fontSize = `${size}px`; return m.scrollHeight <= maxH - 6 && m.scrollWidth <= wrapW; };
+          let lo = 4, hi = Math.max(12, Math.floor(maxH * 0.5));
+          if (fits(lo)) {
+            while (lo < hi) {
+              const mid = Math.floor((lo + hi + 1) / 2);
+              if (fits(mid)) lo = mid; else hi = mid - 1;
+            }
+          }
+          ui.fitCache.set(key, lo);
+        }
+        label.textContent = text;
+        label.style.fontSize = `${ui.fitCache.get(key)}px`;
+      },
+      refit() { for (const id of ["num-name", "num-number"]) if ($(id).raw !== undefined) ui.setLabel($(id), $(id).raw); },
+      refresh_stats(texts) { ["ach-stats", "bronze-stat", "silver-stat", "points-stat", "medals-btn"].forEach((id, i) => { $(id).textContent = texts[i]; }); },
+      refreshHighlights() {
+        for (const [name, button] of Object.entries(ui.themeButtons)) button.classList.toggle("selected", name === ui.background);
+        for (const [id, label, active] of [["shader-btn", "Shader", ui.shaderOn], ["auto-btn", "Auto-Click", ui.autoOn], ["auto-recurse-btn", "Auto-Recurse", ui.recurseOn]]) {
+          $(id).textContent = `${label}: ${active ? "On" : "Off"}`;
+          $(id).classList.toggle("selected", active);
+        }
+      },
+      apply_theme(name, bg, fg, frame, font) {
+        Object.assign(ui, { background: name, font });
+        for (const [variable, value] of [["--bg", bg], ["--fg", fg], ["--frame", frame], ["--font", cssFont(font)]]) setCss(variable, value);
+        setCss("--bg-image", `url("${ASSET_BASE}backgrounds/${name}.png"), url("${ASSET_BASE}backgrounds/default.png")`);
+        ui.refreshHighlights();
+        ui.refit();
+      },
+      show_auto(clickOn, recurseOn) { Object.assign(ui, { autoOn: clickOn, recurseOn }); ui.refreshHighlights(); },
+      show_screen(name) {
+        for (const screen of document.querySelectorAll(".screen")) screen.classList.toggle("active", screen.id === `screen-${name}`);
+        ui.hideTip();
+        if (name === "game") ui.refit();
+      },
+      set_locked(locked) { for (const button of document.querySelectorAll("#menus .needs-save")) button.disabled = locked; },
+      msg_box(title, text) {  // Pop-ups are shown one at a time
+        ui.messages.push([title, text]);
+        if ($("msg-box").hidden) ui.nextMessage();
+      },
+      nextMessage() {
+        if (!ui.messages.length) { $("msg-box").hidden = true; return; }
+        const [title, text] = ui.messages.shift();
+        $("msg-box-title").textContent = title;
+        $("msg-box-text").textContent = text;
+        $("msg-box-text").scrollTop = 0;
+        $("msg-box").hidden = false;
+        $("msg-box-ok").focus();
+      },
+      modal_open() { return !$("msg-box").hidden || !$("cookie-notice").hidden; },
+      refresh_save_list(rows) {  // rows: [index, preview, can be deleted]
+        $("save-rows").replaceChildren(...rows.map(([index, preview, deletable]) => {
+          const row = el("div", "save-row"), remove = el("button", "", "🗑️", { type: "button", title: "Delete this save", "data-action": "delete", "data-index": index });
+          remove.disabled = !deletable;
+          row.append(el("button", "", "✔️", { type: "button", title: "Load this save", "data-action": "load", "data-index": index }), el("div", "save-preview", preview), remove);
+          return row;
+        }));
+      },
+      read_saves_text() {  // The save file lives in the site's one cookie
+        const prefix = COOKIE_NAME + "=";
+        for (const part of document.cookie.split(";")) {
+          const item = part.trim();
+          if (item.startsWith(prefix)) { try { return decodeURIComponent(item.slice(prefix.length)); } catch { return null; } }
+        }
+        return null;
+      },
+      write_saves_text(text) {
+        const encoded = encodeURIComponent(text);
+        if (encoded.length > COOKIE_MAX_BYTES) { ui.msg_box("SAVE ERROR", "There isn't enough room left in the save cookie. Delete a save file to make room."); return; }
+        const secure = location.protocol === "https:" ? "; Secure" : "";
+        document.cookie = `${COOKIE_NAME}=${encoded}; Max-Age=${COOKIE_MAX_AGE_DAYS * 86400}; Path=${COOKIE_PATH}; SameSite=Lax${secure}`;
+        $("cookie-warning").hidden = ui.read_saves_text() === text;  // Warn if the browser threw the cookie away
+      },
+      save_capacity(sample) { return Math.max(1, Math.floor(COOKIE_MAX_BYTES / encodeURIComponent(sample).length)); },
+      start() {  // game.py has finished setting up: show the page
+        ui.ready = true;
+        $("loading").remove();
+        $("app").hidden = false;
+        if (!navigator.cookieEnabled) $("cookie-warning").hidden = false;
+        $("cookie-notice").hidden = false;  // The cookie notice is shown every time the site loads
+        $("cookie-notice-ok").focus();
+      },
+    };
+    globalThis.rtiUI = ui;
+
+    // ===================== Music player (web only) =====================
+	
+    const music = {
+      tracks: [], index: 0, loop: false, audio: el("audio", "", null, { id: "music-audio", preload: "auto" }),  // Hidden; the panel's buttons drive it
+      status(text) { $("music-status").textContent = text; },
+      name(url) { try { return decodeURIComponent(new URL(url).pathname.replace(/\/+$/, "").split("/").pop()) || url; } catch { return url; } },
+      resolve(raw, base) { try { return new URL(raw, base).href; } catch { return null; } },
+      findAudio(text, base, contentType) {  // Every audio source on a page: <audio>/<video> sources, og:audio tags, links to audio files and podcast enclosures
+        const doc = new DOMParser().parseFromString(text, contentType.includes("xml") && !contentType.includes("html") ? "application/xml" : "text/html");
+        const found = new Set();
+        const add = (raw) => { const url = raw && music.resolve(raw, base); if (url) found.add(url); };
+        doc.querySelectorAll("audio[src], video[src], audio source[src], video source[src]").forEach((n) => add(n.getAttribute("src")));
+        doc.querySelectorAll("meta[property^='og:audio'][content], meta[name='twitter:player:stream'][content]").forEach((n) => add(n.getAttribute("content")));
+        doc.querySelectorAll("enclosure[url]").forEach((n) => add(n.getAttribute("url")));
+        doc.querySelectorAll("a[href]").forEach((n) => { if (isAudioLink(n.getAttribute("href") || "")) add(n.getAttribute("href")); });
+        return [...found];
+      },
+      setTracks(urls) {
+        music.tracks = urls;
+        $("music-tracks").replaceChildren(...urls.map((url, i) => el("option", "", `${i + 1}. ${music.name(url)}`, { value: i })));
+        $("music-tracks").hidden = urls.length < 2;
+        music.play(0);
+      },
+      play(index) {
+        music.index = index;
+        $("music-tracks").value = String(index);
+        music.audio.src = music.tracks[index];
+        music.audio.loop = music.loop;
+        music.status(`Loading ${music.name(music.tracks[index])}...`);
+        music.start();
+      },
+      start() { music.audio.play().catch((err) => { if (err.name === "NotAllowedError") music.status("Press Play to start the music."); }); },
+      async load(raw) {
+        const url = raw.trim() ? music.resolve(raw.trim(), location.href) : null;
+        if (!url || !/^https?:\/\//i.test(url)) return music.status("Enter a web link (starting with https://).");
+        if (isAudioLink(new URL(url).pathname)) return music.setTracks([url]);  // A direct link to an audio file
+        music.status("Looking for audio...");
+        const controller = new AbortController();
+        let response;
+        try { response = await fetch(url, { signal: controller.signal }); }
+        catch { return music.setTracks([url]); }  // Most sites don't let other sites read their pages; the link may still be playable audio
+        if (!response.ok) return music.status(`That link didn't work (the site answered with error ${response.status}).`);
+        const contentType = (response.headers.get("content-type") || "").toLowerCase();
+        if (contentType.includes("html") || contentType.includes("xml")) {
+          const tracks = music.findAudio(await response.text(), response.url, contentType);
+          if (tracks.length) music.setTracks(tracks); else music.status("No playable audio was found on that page.");
+        } else {
+          controller.abort();  // Audio files are streamed by the player itself, so stop this download
+          music.setTracks([url]);
+        }
+      },
+      refresh() {
+        $("music-toggle").disabled = $("music-stop").disabled = !(music.audio.getAttribute("src") && !music.audio.error);
+        $("music-toggle").textContent = music.audio.paused ? "Play" : "Pause";
+        $("music-loop").textContent = `Loop: ${music.loop ? "On" : "Off"}`;
+        $("music-loop").classList.toggle("selected", music.loop);
+      },
+    };
+
+    // ===================== Wiring up the page =====================
+	
+    document.head.append(el("link", "", null, { rel: "icon", href: ASSET_BASE + "icon.png" }));
+    document.body.append(ui.measurer, music.audio);
+    setCss("--shader-image", `url("${ASSET_BASE}backgrounds/shader.png")`);
+    $("spacer-img").addEventListener("error", () => { $("spacer-img").hidden = true; });
+    $("spacer-img").src = ASSET_BASE + "spacer.png";
+    new ResizeObserver(() => ui.refit()).observe($("stats"));  // Re-fit the number display whenever the window changes size
+    $("buttons-frame").addEventListener("click", (event) => {  // Digit buttons and the Recurse button
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+      if (button.dataset.place) game("press_digit", Number(button.dataset.place));
+      else if (button.id === "recurse-btn") game("recurse");
+    });
+    $("save-rows").addEventListener("click", (event) => {  // Every save row's buttons
+      const button = event.target.closest("button");
+      if (button && !button.disabled) game(button.dataset.action === "load" ? "load_save" : "delete_save", Number(button.dataset.index));
+    });
+    for (const button of document.querySelectorAll("#menus [data-screen]")) button.addEventListener("click", () => ui.show_screen(button.dataset.screen));
+    $("quit-btn").addEventListener("click", () => game("end_session"));
+    $("create-save-btn").addEventListener("click", () => game("create_save"));
+    $("default-bg-btn").addEventListener("click", () => game("update_bg", "default"));
+    $("auto-btn").addEventListener("click", () => game("toggle_auto", "click"));
+    $("auto-recurse-btn").addEventListener("click", () => game("toggle_auto", "recurse"));
+    $("auto-interval").addEventListener("input", () => { $("interval-text").textContent = $("auto-interval").value; game("set_interval", Number($("auto-interval").value)); });
+    $("shader-btn").addEventListener("click", () => {
+      ui.shaderOn = !ui.shaderOn;
+      document.body.classList.toggle("shader-off", !ui.shaderOn);
+      ui.refreshHighlights();
+    });
+    $("msg-box-ok").addEventListener("click", () => ui.nextMessage());
+    $("cookie-notice-ok").addEventListener("click", () => { $("cookie-notice").hidden = true; });
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") game("save_current"); });
+    addEventListener("pagehide", () => game("save_current"));
+    $("music-load").addEventListener("click", () => music.load($("music-url").value));
+    $("music-url").addEventListener("keydown", (event) => { if (event.key === "Enter") music.load($("music-url").value); });
+    $("music-tracks").addEventListener("change", () => music.play(Number($("music-tracks").value)));
+    $("music-toggle").addEventListener("click", () => (music.audio.paused ? music.start() : music.audio.pause()));
+    $("music-stop").addEventListener("click", () => { music.audio.pause(); music.audio.currentTime = 0; music.status("Stopped."); });
+    $("music-loop").addEventListener("click", () => { music.loop = music.audio.loop = !music.loop; music.refresh(); });
+    $("music-volume").addEventListener("input", () => { music.audio.volume = $("music-volume").value / 100; });
+    music.audio.addEventListener("playing", () => { music.status(`Now playing: ${music.name(music.tracks[music.index])}`); music.refresh(); });
+    music.audio.addEventListener("pause", () => { if (music.audio.currentTime > 0) music.status(music.audio.ended ? "Finished." : "Paused."); music.refresh(); });
+    music.audio.addEventListener("error", () => {
+      if (!music.audio.getAttribute("src")) return;
+      music.status("Couldn't play that link. If it's a web page, that site doesn't let other sites read it - try a direct link to the audio file instead.");
+      $("music-toggle").disabled = $("music-stop").disabled = true;
+    });
+    music.audio.addEventListener("ended", () => { if (!music.loop && music.index + 1 < music.tracks.length) music.play(music.index + 1); else music.refresh(); });
+    $("music-volume").value = MUSIC_DEFAULT_VOLUME;
+    music.audio.volume = MUSIC_DEFAULT_VOLUME / 100;
+    music.refresh();
+
+    // ===================== Load Python (Pyodide), then run game.py from the same folder =====================
+	
     try {
-      const pyodide = await loadPyodide();
+      pyodide = await loadPyodide();
       const code = await (await fetch("game.py", { cache: "no-cache" })).text();
       await pyodide.runPythonAsync(code);
     } catch (err) {
-      document.getElementById("loading").textContent = "The game failed to load: " + err;
+      $("loading").textContent = "The game failed to load: " + err;
       throw err;
     }
   </script>
